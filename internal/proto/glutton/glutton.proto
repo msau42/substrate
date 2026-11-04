@@ -89,6 +89,9 @@ enum WriteMode {
   // past each write and wraps at the end, so repeated writes walk the
   // whole array instead of re-dirtying the same prefix. RAM only.
   WRITE_MODE_OVERWRITE_ROTATE = 2;
+
+  // Delete (unlink) the destination file on disk.
+  WRITE_MODE_DELETE = 3;
 }
 
 // ReadMode selects how much of the file ReadDisk sends back.

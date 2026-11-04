@@ -101,6 +101,9 @@ type durDirKnobs struct {
 	// ChurnSize is the bytes overwritten each cycle after bootstrap; 0
 	// rewrites the whole FileSize with TRUNCATE.
 	ChurnSize int64 `json:"durdir_churn_bytes"`
+	// DeleteSize is the bytes deleted (unlinked) and recreated under new keys
+	// each cycle when NumFiles > 1; 0 disables rolling deletion.
+	DeleteSize int64 `json:"durdir_delete_bytes"`
 	// NumFiles is the number of files written and read via /runscript; 0 or 1
 	// uses the single-file path.
 	NumFiles int `json:"durdir_num_files"`
@@ -130,6 +133,12 @@ var durDirCodec = dynconfig.Typed[durDirKnobs]{
 		}
 		if k.ChurnSize > math.MaxInt32 {
 			return fmt.Errorf("durdir_churn_bytes cannot exceed %d (2 GiB), got: %d", math.MaxInt32, k.ChurnSize)
+		}
+		if k.DeleteSize < 0 {
+			return fmt.Errorf("durdir_delete_bytes cannot be negative: %d", k.DeleteSize)
+		}
+		if k.DeleteSize > math.MaxInt32 {
+			return fmt.Errorf("durdir_delete_bytes cannot exceed %d (2 GiB), got: %d", math.MaxInt32, k.DeleteSize)
 		}
 		if k.ReadMode != "" && k.ReadMode != readModeData && k.ReadMode != readModeDigest {
 			return fmt.Errorf("invalid durdir_read_mode %q: must be %q or %q", k.ReadMode, readModeData, readModeDigest)

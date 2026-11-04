@@ -250,6 +250,22 @@ func (s *Service) WriteDisk(ctx context.Context, req *gluttonpb.WriteDiskRequest
 	if req.GetWriteMode() == gluttonpb.WriteMode_WRITE_MODE_OVERWRITE_ROTATE {
 		return s.rotateDisk(ctx, req.GetKey(), path, int64(req.GetSize()))
 	}
+	if req.GetWriteMode() == gluttonpb.WriteMode_WRITE_MODE_DELETE {
+		s.mu.Lock()
+		delete(s.diskCursor, req.GetKey())
+		s.mu.Unlock()
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, status.Errorf(codes.Internal, "remove %s: %v", path, err)
+		}
+		if s.syncWrites {
+			if dirFile, err := os.Open(s.dataDir); err == nil {
+				_ = dirFile.Sync()
+				_ = dirFile.Close()
+			}
+		}
+		h := sha256.New()
+		return &gluttonpb.WriteDiskResponse{Size: 0, Sha256: h.Sum(nil)}, nil
+	}
 
 	var flag int
 	switch req.GetWriteMode() {

@@ -161,6 +161,8 @@ type durDirUser struct {
 	expectedDigest string
 	expectedSize   int64
 	fileCursor     int
+	baseFileIdx    int
+	nextFileIdx    int
 }
 
 func (u *durDirUser) ref() *ateapipb.ObjectRef {
@@ -328,10 +330,22 @@ func (u *durDirUser) step(ctx context.Context, dynCfg durDirKnobs) {
 
 	// 3. Serve after resume (durability assertion: verify restored bytes)
 	if dynCfg.NumFiles > 1 {
-		if err := u.readMultiDisk(ctx, "DurDirServeAfterResume", dynCfg.NumFiles, fileSize, readMode); err != nil {
+		if err := u.readMultiDisk(ctx, "DurDirServeAfterResume", u.baseFileIdx, dynCfg.NumFiles, fileSize, readMode); err != nil {
 			return
 		}
-		if err := u.readMultiDisk(ctx, "DurDirServeWarm", dynCfg.NumFiles, fileSize, readMode); err != nil {
+		if err := u.readMultiDisk(ctx, "DurDirServeWarm", u.baseFileIdx, dynCfg.NumFiles, fileSize, readMode); err != nil {
+			return
+		}
+		if dynCfg.DeleteSize > 0 {
+			delFiles := max(1, min(dynCfg.NumFiles, int((dynCfg.DeleteSize+fileSize-1)/fileSize)))
+			if err := u.deleteMultiDisk(ctx, "DurDirDelete", u.baseFileIdx, delFiles); err != nil {
+				return
+			}
+			if err := u.writeMultiDisk(ctx, "DurDirOverwrite", 0, u.nextFileIdx, delFiles, fileSize); err != nil {
+				return
+			}
+			u.baseFileIdx += delFiles
+			u.nextFileIdx += delFiles
 			return
 		}
 		churnFiles := dynCfg.NumFiles
@@ -373,10 +387,12 @@ func (u *durDirUser) bootstrap(ctx context.Context, dynCfg durDirKnobs) error {
 	}
 
 	if dynCfg.NumFiles > 1 {
-		if err := u.writeMultiDisk(ctx, "DurDirWrite", dynCfg.NumFiles, 0, dynCfg.NumFiles, fileSize); err != nil {
+		u.baseFileIdx = 0
+		u.nextFileIdx = dynCfg.NumFiles
+		if err := u.writeMultiDisk(ctx, "DurDirWrite", 0, 0, dynCfg.NumFiles, fileSize); err != nil {
 			return fmt.Errorf("initial multi WriteDisk failed: %w", err)
 		}
-		if err := u.readMultiDisk(ctx, "DurDirServeInitial", dynCfg.NumFiles, fileSize, readMode); err != nil {
+		if err := u.readMultiDisk(ctx, "DurDirServeInitial", u.baseFileIdx, dynCfg.NumFiles, fileSize, readMode); err != nil {
 			return fmt.Errorf("initial multi ReadDisk failed: %w", err)
 		}
 		return nil
@@ -395,10 +411,13 @@ func (u *durDirUser) bootstrap(ctx context.Context, dynCfg durDirKnobs) error {
 	return nil
 }
 
-func (u *durDirUser) writeMultiDisk(ctx context.Context, metricName string, numFiles, startIdx, count int, fileSize int64) error {
+func (u *durDirUser) writeMultiDisk(ctx context.Context, metricName string, wrapMod, startIdx, count int, fileSize int64) error {
 	steps := make([]*gluttonpb.Step, count)
 	for i := 0; i < count; i++ {
-		idx := (startIdx + i) % numFiles
+		idx := startIdx + i
+		if wrapMod > 0 {
+			idx %= wrapMod
+		}
 		steps[i] = &gluttonpb.Step{
 			Kind: &gluttonpb.Step_Operation{
 				Operation: &gluttonpb.Operation{
@@ -441,16 +460,59 @@ func (u *durDirUser) writeMultiDisk(ctx context.Context, metricName string, numF
 	return err
 }
 
-func (u *durDirUser) readMultiDisk(ctx context.Context, metricName string, numFiles int, fileSize int64, readMode gluttonpb.ReadMode) error {
+func (u *durDirUser) deleteMultiDisk(ctx context.Context, metricName string, startIdx, count int) error {
+	steps := make([]*gluttonpb.Step, count)
+	for i := 0; i < count; i++ {
+		idx := startIdx + i
+		steps[i] = &gluttonpb.Step{
+			Kind: &gluttonpb.Step_Operation{
+				Operation: &gluttonpb.Operation{
+					Requests: []*gluttonpb.Request{{
+						Kind: &gluttonpb.Request_WriteDisk{
+							WriteDisk: &gluttonpb.WriteDiskRequest{
+								Key:       fmt.Sprintf("%s-%04d", durDirTestFile, idx),
+								Size:      0,
+								WriteMode: gluttonpb.WriteMode_WRITE_MODE_DELETE,
+							},
+						},
+					}},
+				},
+			},
+		}
+	}
+	req := &gluttonpb.RunScriptRequest{
+		Script: &gluttonpb.Block{Steps: steps},
+	}
+	body, err := proto.Marshal(req)
+	if err != nil {
+		bmetrics.RecordFailure("http", metricName, u.userClass, 0, err.Error())
+		return err
+	}
+	_, err = u.httpProtoCall(ctx, metricName, runScriptRoute, body, func(respBytes []byte) error {
+		var resp gluttonpb.RunScriptResponse
+		if err := proto.Unmarshal(respBytes, &resp); err != nil {
+			return fmt.Errorf("unmarshal RunScriptResponse: %w", err)
+		}
+		stats := resp.GetResult().GetStats()
+		if stats.GetRequestsRun() != int64(count) {
+			return fmt.Errorf("RunScript delete requests_run=%d, want %d", stats.GetRequestsRun(), count)
+		}
+		return nil
+	})
+	return err
+}
+
+func (u *durDirUser) readMultiDisk(ctx context.Context, metricName string, startIdx, numFiles int, fileSize int64, readMode gluttonpb.ReadMode) error {
 	steps := make([]*gluttonpb.Step, numFiles)
 	for i := 0; i < numFiles; i++ {
+		idx := startIdx + i
 		steps[i] = &gluttonpb.Step{
 			Kind: &gluttonpb.Step_Operation{
 				Operation: &gluttonpb.Operation{
 					Requests: []*gluttonpb.Request{{
 						Kind: &gluttonpb.Request_ReadDisk{
 							ReadDisk: &gluttonpb.ReadDiskRequest{
-								Key:      fmt.Sprintf("%s-%04d", durDirTestFile, i),
+								Key:      fmt.Sprintf("%s-%04d", durDirTestFile, idx),
 								ReadMode: readMode,
 							},
 						},

@@ -19,6 +19,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
@@ -27,9 +30,11 @@ import (
 	"go.ate.dev/substrate/internal/benchmarking/boomer/boomerutil"
 	"go.ate.dev/substrate/internal/benchmarking/boomer/dynconfig"
 	"go.ate.dev/substrate/internal/benchmarking/boomer/userclass"
+	gluttonsvc "go.ate.dev/substrate/internal/benchmarking/glutton"
 	"go.ate.dev/substrate/internal/benchmarking/glutton/fake"
 	gluttonpb "go.ate.dev/substrate/internal/proto/glutton"
 	"go.ate.dev/substrate/pkg/proto/ateapipb"
+	"go.opentelemetry.io/otel/trace/noop"
 )
 
 func TestDurDirLoopSequence(t *testing.T) {
@@ -305,5 +310,77 @@ func TestDurDirShutdownHibernatesBeforeDelete(t *testing.T) {
 				t.Errorf("suspend mode = %v, want %v", got, tc.wantMode)
 			}
 		})
+	}
+}
+
+func TestDurDirMultiFileRollingDeleteAndCreate(t *testing.T) {
+	tempDir := t.TempDir()
+	svc, err := gluttonsvc.New(tempDir)
+	if err != nil {
+		t.Fatalf("glutton.New: %v", err)
+	}
+	defer svc.Close()
+
+	h, err := gluttonsvc.Handler(gluttonsvc.ModeHTTP, svc)
+	if err != nil {
+		t.Fatalf("glutton.Handler: %v", err)
+	}
+	ts := httptest.NewServer(h)
+	defer ts.Close()
+
+	fakeCtrl := &fakeControlClient{}
+	knobs := durDirKnobs{
+		FileSize:   256,
+		NumFiles:   4,
+		DeleteSize: 512, // 2 files deleted + 2 new files created per cycle
+		ReadMode:   readModeDigest,
+		Lifecycle:  dynconfig.Lifecycle{ResumeMode: dynconfig.ResumeModeExplicit, LifecycleMode: dynconfig.LifecycleModePause},
+	}
+	cfg := &userclass.Config{
+		Atespace:   "test-atespace",
+		RouterURL:  ts.URL,
+		HTTPClient: ts.Client(),
+		APIStub:    fakeCtrl,
+		Tracer:     noop.NewTracerProvider().Tracer("test"),
+		Dyn:        dynconfig.Static(knobs),
+	}
+
+	rt := &durDirRuntime{cfg: cfg}
+	u, err := rt.startUser(context.Background(), knobs)
+	if err != nil {
+		t.Fatalf("startUser failed: %v", err)
+	}
+
+	// After bootstrap: bench-data-0000..0003 exist.
+	for i := 0; i < 4; i++ {
+		if _, err := os.Stat(filepath.Join(tempDir, "bench-data-000"+string(rune('0'+i)))); err != nil {
+			t.Fatalf("expected bench-data-000%d after bootstrap: %v", i, err)
+		}
+	}
+
+	// Step 1: reads 0000..0003, deletes 0000..0001, creates 0004..0005.
+	u.step(context.Background(), knobs)
+	for _, gone := range []string{"bench-data-0000", "bench-data-0001"} {
+		if _, err := os.Stat(filepath.Join(tempDir, gone)); !os.IsNotExist(err) {
+			t.Errorf("expected %s to be deleted after step 1, got err=%v", gone, err)
+		}
+	}
+	for _, live := range []string{"bench-data-0002", "bench-data-0003", "bench-data-0004", "bench-data-0005"} {
+		if _, err := os.Stat(filepath.Join(tempDir, live)); err != nil {
+			t.Errorf("expected %s to exist after step 1: %v", live, err)
+		}
+	}
+
+	// Step 2: reads 0002..0005, deletes 0002..0003, creates 0006..0007.
+	u.step(context.Background(), knobs)
+	for _, gone := range []string{"bench-data-0000", "bench-data-0001", "bench-data-0002", "bench-data-0003"} {
+		if _, err := os.Stat(filepath.Join(tempDir, gone)); !os.IsNotExist(err) {
+			t.Errorf("expected %s to be deleted after step 2, got err=%v", gone, err)
+		}
+	}
+	for _, live := range []string{"bench-data-0004", "bench-data-0005", "bench-data-0006", "bench-data-0007"} {
+		if _, err := os.Stat(filepath.Join(tempDir, live)); err != nil {
+			t.Errorf("expected %s to exist after step 2: %v", live, err)
+		}
 	}
 }

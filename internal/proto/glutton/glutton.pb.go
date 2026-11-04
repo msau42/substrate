@@ -46,6 +46,8 @@ const (
 	// past each write and wraps at the end, so repeated writes walk the
 	// whole array instead of re-dirtying the same prefix. RAM only.
 	WriteMode_WRITE_MODE_OVERWRITE_ROTATE WriteMode = 2
+	// Delete (unlink) the destination file on disk.
+	WriteMode_WRITE_MODE_DELETE WriteMode = 3
 )
 
 // Enum value maps for WriteMode.
@@ -54,11 +56,13 @@ var (
 		0: "WRITE_MODE_TRUNCATE",
 		1: "WRITE_MODE_OVERWRITE",
 		2: "WRITE_MODE_OVERWRITE_ROTATE",
+		3: "WRITE_MODE_DELETE",
 	}
 	WriteMode_value = map[string]int32{
 		"WRITE_MODE_TRUNCATE":         0,
 		"WRITE_MODE_OVERWRITE":        1,
 		"WRITE_MODE_OVERWRITE_ROTATE": 2,
+		"WRITE_MODE_DELETE":           3,
 	}
 )
 

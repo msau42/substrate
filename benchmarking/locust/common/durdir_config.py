@@ -34,6 +34,12 @@ def add_durdir_arguments(parser: LocustArgumentParser) -> None:
         help="Bytes overwritten each cycle after bootstrap (default: 0 = rewrite full file)",
     )
     group.add_argument(
+        "--durdir-delete-bytes",
+        type=int,
+        default=0,
+        help="Bytes deleted (unlinked) and recreated under new keys each cycle in multi-file mode (default: 0)",
+    )
+    group.add_argument(
         "--durdir-num-files",
         type=int,
         default=1,

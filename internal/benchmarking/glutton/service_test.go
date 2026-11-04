@@ -224,3 +224,35 @@ func TestReadDiskNotFound(t *testing.T) {
 		t.Errorf("expected NotFound code, got %v", err)
 	}
 }
+
+func TestWriteDiskDeleteRemovesFile(t *testing.T) {
+	tempDir := t.TempDir()
+	svc, err := New(tempDir)
+	if err != nil {
+		t.Fatalf("failed to create glutton service: %v", err)
+	}
+	defer svc.Close()
+
+	ctx := context.Background()
+	key := "to-delete"
+
+	if _, err := svc.WriteDisk(ctx, &gluttonpb.WriteDiskRequest{
+		Key:       key,
+		Size:      1024,
+		WriteMode: gluttonpb.WriteMode_WRITE_MODE_TRUNCATE,
+	}); err != nil {
+		t.Fatalf("WriteDisk (create) failed: %v", err)
+	}
+
+	if _, err := svc.WriteDisk(ctx, &gluttonpb.WriteDiskRequest{
+		Key:       key,
+		Size:      0,
+		WriteMode: gluttonpb.WriteMode_WRITE_MODE_DELETE,
+	}); err != nil {
+		t.Fatalf("WriteDisk (delete) failed: %v", err)
+	}
+
+	if _, err := os.Stat(filepath.Join(tempDir, key)); !os.IsNotExist(err) {
+		t.Errorf("expected file to be removed from disk, got err=%v", err)
+	}
+}
