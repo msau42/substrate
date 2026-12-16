@@ -62,6 +62,35 @@ func subjectOf(m model.Method) protoreflect.FullName {
 // forEachStandardMethod returns a Rule.Check running check on every
 // standard method whose verb is one of verbs.
 func forEachStandardMethod(check func(method) []Finding, verbs ...model.Verb) func(*model.API) ([]Finding, error) {
+	return forEachParsedMethod(func(m method, qualifiedList bool) []Finding {
+		if qualifiedList || !slices.Contains(verbs, m.verb) {
+			return nil
+		}
+		return check(m)
+	})
+}
+
+// forEachListMethod returns a Rule.Check running standard on every standard
+// List method and qualified on every qualified List method
+// (List{Qualifier}{Plural} on a top-level resource), visiting resources in the
+// same single pass as forEachStandardMethod.
+func forEachListMethod(standard, qualified func(method) []Finding) func(*model.API) ([]Finding, error) {
+	return forEachParsedMethod(func(m method, qualifiedList bool) []Finding {
+		if qualifiedList {
+			return qualified(m)
+		}
+		if m.verb != model.VerbList {
+			return nil
+		}
+		return standard(m)
+	})
+}
+
+// forEachParsedMethod walks every resource's standard methods and qualified
+// List methods in resource order, passing qualifiedList=true for qualified List
+// methods. It fails on any method starting with a standard verb that parses as
+// neither.
+func forEachParsedMethod(check func(m method, qualifiedList bool) []Finding) func(*model.API) ([]Finding, error) {
 	return func(api *model.API) ([]Finding, error) {
 		resources, err := model.Resources(api)
 		if err != nil {
@@ -79,25 +108,30 @@ func forEachStandardMethod(check func(method) []Finding, verbs ...model.Verb) fu
 				v, parent, ok := model.ParseStandardMethod(rpc.Name, r.Message)
 				if !ok {
 					if isQualifiedList(rpc.Name, r.Message) {
-						continue // checked as a custom method
+						findings = append(findings, check(resolveMethod(model.VerbList, "", rpc, r.Message, messagesByName), true)...)
+						continue
 					}
 					return nil, fmt.Errorf("%s: a method named with %s is a standard method - %s, or name it with a custom verb", subjectOf(rpc), prefix, wantStandardName(prefix, r.Message))
 				}
-				if !slices.Contains(verbs, v) {
-					continue
-				}
-				m := method{verb: v, parent: parent, rpc: rpc, resource: r.Message}
-				if m.request, ok = messagesByName[rpc.InputName]; !ok {
-					m.request = model.Message{FullName: rpc.InputName, Name: string(rpc.InputName.Name())}
-				}
-				if m.response, ok = messagesByName[rpc.OutputName]; !ok {
-					m.response = model.Message{FullName: rpc.OutputName, Name: string(rpc.OutputName.Name())}
-				}
-				findings = append(findings, check(m)...)
+				findings = append(findings, check(resolveMethod(v, parent, rpc, r.Message, messagesByName), false)...)
 			}
 		}
 		return findings, nil
 	}
+}
+
+// resolveMethod builds a method from rpc, resolving its request and response
+// messages from messagesByName (falling back to stub messages when undeclared).
+func resolveMethod(v model.Verb, parent string, rpc model.Method, resource model.Message, messagesByName map[protoreflect.FullName]model.Message) method {
+	m := method{verb: v, parent: parent, rpc: rpc, resource: resource}
+	var ok bool
+	if m.request, ok = messagesByName[rpc.InputName]; !ok {
+		m.request = model.Message{FullName: rpc.InputName, Name: string(rpc.InputName.Name())}
+	}
+	if m.response, ok = messagesByName[rpc.OutputName]; !ok {
+		m.response = model.Message{FullName: rpc.OutputName, Name: string(rpc.OutputName.Name())}
+	}
+	return m
 }
 
 // forEachResource returns a Rule.Check running check on every resource.

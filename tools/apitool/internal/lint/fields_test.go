@@ -119,3 +119,71 @@ func TestCheckFields(t *testing.T) {
 		})
 	}
 }
+
+func TestCheckHasFields(t *testing.T) {
+	opts := model.Field{Name: "options", Kind: protoreflect.MessageKind, TypeFullName: "substrate.ateapi.v1.ListOptions"}
+	extra := model.Field{Name: "atespace", Kind: protoreflect.MessageKind, TypeFullName: "substrate.ateapi.v1.ObjectRef"}
+	flag := model.Field{Name: "include_deleted", Kind: protoreflect.BoolKind, TypeDisplay: "bool"}
+	want := []wantFields{
+		required("options", message("substrate.ateapi.v1.ListOptions")),
+		optional("include_deleted", scalar(protoreflect.BoolKind)),
+	}
+
+	tests := []struct {
+		name   string
+		fields []model.Field
+		want   []Finding
+	}{
+		{
+			name:   "wanted fields alongside extra fields",
+			fields: []model.Field{extra, opts, flag},
+		},
+		{
+			name:   "optional field absent",
+			fields: []model.Field{extra, opts},
+		},
+		{
+			name:   "required field missing",
+			fields: []model.Field{extra},
+			want: []Finding{
+				{Subject: "s", Message: `request has no "options" substrate.ateapi.v1.ListOptions field`},
+			},
+		},
+		{
+			name:   "named field of the wrong type",
+			fields: []model.Field{extra, {Name: "options", Kind: protoreflect.StringKind, TypeDisplay: "string"}},
+			want: []Finding{
+				{Subject: "s", Message: `request field "options" is string, want substrate.ateapi.v1.ListOptions`},
+			},
+		},
+		{
+			name:   "optional field of the wrong type",
+			fields: []model.Field{opts, {Name: "include_deleted", Kind: protoreflect.StringKind, TypeDisplay: "string"}},
+			want: []Finding{
+				{Subject: "s", Message: `request field "include_deleted" is string, want bool`},
+			},
+		},
+		{
+			name:   "repeated field where a singular message is wanted",
+			fields: []model.Field{{Name: "options", Repeated: true, Kind: protoreflect.MessageKind, TypeFullName: "substrate.ateapi.v1.ListOptions"}},
+			want: []Finding{
+				{Subject: "s", Message: `request field "options" is repeated substrate.ateapi.v1.ListOptions, want substrate.ateapi.v1.ListOptions`},
+			},
+		},
+		{
+			name:   "named field twice",
+			fields: []model.Field{opts, opts},
+			want: []Finding{
+				{Subject: "s", Message: `request has 2 "options" substrate.ateapi.v1.ListOptions fields, want at most 1`},
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := checkHasFields("s", "request", model.Message{Fields: tt.fields}, want...)
+			if diff := cmp.Diff(tt.want, got); diff != "" {
+				t.Errorf("checkHasFields() mismatch (-want +got):\n%s", diff)
+			}
+		})
+	}
+}

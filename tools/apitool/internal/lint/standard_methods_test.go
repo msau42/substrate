@@ -533,6 +533,59 @@ func TestListMethodShape(t *testing.T) {
 				msg("ListGadgetBoxWidgetsRequest", model.Field{Name: "gadget_box", Kind: protoreflect.MessageKind, TypeFullName: "substrate.ateapi.v1.ObjectRef"}, options),
 				msg("ListGadgetBoxWidgetsResponse", widgets, nextPageToken)),
 		},
+		{
+			name: "qualified List: compliant with custom fields",
+			api: methodAPI(rpc("ListUsableWidgets", "Widget", "ListUsableWidgetsResponse"),
+				resource("Widget", nil),
+				msg("ListUsableWidgetsRequest", model.Field{Name: "atespace", Kind: protoreflect.MessageKind, TypeFullName: "substrate.ateapi.v1.ObjectRef"}, options),
+				msg("ListUsableWidgetsResponse", model.Field{Name: "widgets", Repeated: true, Kind: protoreflect.MessageKind, TypeFullName: "test.ListUsableWidgetsResponse.Widget"}, nextPageToken)),
+		},
+		{
+			name: "qualified List: missing options and next_page_token",
+			api: methodAPI(rpc("ListUsableWidgets", "Widget", "ListUsableWidgetsResponse"),
+				resource("Widget", nil),
+				msg("ListUsableWidgetsRequest", model.Field{Name: "atespace", Kind: protoreflect.MessageKind, TypeFullName: "substrate.ateapi.v1.ObjectRef"}),
+				msg("ListUsableWidgetsResponse", model.Field{Name: "widgets", Repeated: true, Kind: protoreflect.MessageKind, TypeFullName: "test.ListUsableWidgetsResponse.Widget"})),
+			want: []lint.Finding{
+				{Subject: "test.Control.ListUsableWidgets", Message: `request has no "options" substrate.ateapi.v1.ListOptions field`},
+				{Subject: "test.Control.ListUsableWidgets", Message: `response has no "next_page_token" string field`},
+			},
+		},
+		{
+			name: "qualified List: wrong options and next_page_token types",
+			api: methodAPI(rpc("ListUsableWidgets", "Widget", "ListUsableWidgetsResponse"),
+				resource("Widget", nil),
+				msg("ListUsableWidgetsRequest", model.Field{Name: "options", Kind: protoreflect.StringKind, TypeDisplay: "string"}),
+				msg("ListUsableWidgetsResponse", model.Field{Name: "next_page_token", Kind: protoreflect.Int32Kind, TypeDisplay: "int32"})),
+			want: []lint.Finding{
+				{Subject: "test.Control.ListUsableWidgets", Message: `request field "options" is string, want substrate.ateapi.v1.ListOptions`},
+				{Subject: "test.Control.ListUsableWidgets", Message: `response field "next_page_token" is int32, want string`},
+			},
+		},
+		{
+			name: "qualified List findings stay in resource order alongside standard List",
+			api: &model.API{
+				Services: []model.Service{{
+					Name: "Control",
+					Methods: []model.Method{
+						{Name: "ListUsableWidgets", Resource: "Widget", ServiceFullName: "test.Control", ServiceName: "Control", InputName: "test.ListUsableWidgetsRequest", OutputName: "test.ListUsableWidgetsResponse"},
+						{Name: "ListGadgets", Resource: "Gadget", ServiceFullName: "test.Control", ServiceName: "Control", InputName: "test.ListGadgetsRequest", OutputName: "test.ListGadgetsResponse"},
+					},
+				}},
+				Messages: []model.Message{
+					resource("Widget", nil),
+					resource("Gadget", nil),
+					msg("ListUsableWidgetsRequest"),
+					msg("ListUsableWidgetsResponse", nextPageToken),
+					msg("ListGadgetsRequest", atespace),
+					msg("ListGadgetsResponse", model.Field{Name: "gadgets", Repeated: true, Kind: protoreflect.MessageKind, TypeFullName: "test.Gadget"}, nextPageToken),
+				},
+			},
+			want: []lint.Finding{
+				{Subject: "test.Control.ListUsableWidgets", Message: `request has no "options" substrate.ateapi.v1.ListOptions field`},
+				{Subject: "test.Control.ListGadgets", Message: `request has no "options" substrate.ateapi.v1.ListOptions field`},
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

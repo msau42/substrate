@@ -49,8 +49,9 @@ var ListMethodShape = Rule{
 	Name: "list-method-shape",
 	Description: "A List method's request has a ListOptions options field, plus an atespace field for an atespace-scoped top-level resource, " +
 		"or for a subresource an ObjectRef field named after the parent (none for Global). Its response has a repeated field of the resource, " +
-		"named after the resource's plural, plus a next_page_token field - nothing else.",
-	Check: forEachStandardMethod(checkListMethod, model.VerbList),
+		"named after the resource's plural, plus a next_page_token field - nothing else. " +
+		"A qualified List method (List{Qualifier}{Plural}) has a ListOptions options request field and a string next_page_token response field.",
+	Check: forEachListMethod(checkListMethod, checkQualifiedListMethod),
 }
 
 var ListResponseNameMatchesMethod = Rule{
@@ -63,6 +64,13 @@ func checkListMethod(m method) []Finding {
 	return append(
 		m.requestHas(m.listScopeField(), listOptions),
 		m.responseHas(m.resourcePageField(), nextPageToken)...,
+	)
+}
+
+func checkQualifiedListMethod(m method) []Finding {
+	return append(
+		checkHasFields(subjectOf(m.rpc), "request", m.request, listOptions),
+		checkHasFields(subjectOf(m.rpc), "response", m.response, nextPageToken)...,
 	)
 }
 

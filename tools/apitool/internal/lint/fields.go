@@ -127,6 +127,32 @@ func checkFields(subject protoreflect.FullName, role string, msg model.Message, 
 	return findings
 }
 
+// checkHasFields checks that msg has each field want lists, allowing other
+// fields alongside them. role names msg in findings, such as "request".
+func checkHasFields(subject protoreflect.FullName, role string, msg model.Message, want ...wantFields) []Finding {
+	all := slices.Concat(want...)
+	var findings []Finding
+	for _, w := range all {
+		matches := 0
+		for _, f := range msg.Fields {
+			if string(f.Name) != w.name {
+				continue
+			}
+			matches++
+			if !w.typ.matches(f) {
+				findings = append(findings, findingf(subject, "%s field %q is %s, want %s", role, f.Name, typeOf(f), w.typ.label))
+			}
+		}
+		switch {
+		case matches == 0 && !w.optional:
+			findings = append(findings, findingf(subject, "%s has no %s field", role, w))
+		case matches > 1:
+			findings = append(findings, findingf(subject, "%s has %d %s fields, want at most 1", role, matches, strings.TrimPrefix(w.String(), "optional ")))
+		}
+	}
+	return findings
+}
+
 // matchByType returns the index of the wantField f is misnamed for: one of
 // f's type that no field has filled yet. -1 if there's none.
 func matchByType(want wantFields, counts []int, f model.Field) int {
